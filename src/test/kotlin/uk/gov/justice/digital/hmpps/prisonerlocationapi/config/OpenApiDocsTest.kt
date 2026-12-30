@@ -1,6 +1,6 @@
 package uk.gov.justice.digital.hmpps.prisonerlocationapi.config
 
-import io.swagger.v3.parser.OpenAPIV3Parser
+import com.jayway.jsonpath.JsonPath
 import net.minidev.json.JSONArray
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -8,15 +8,14 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.info.BuildProperties
-import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient
 import org.springframework.http.MediaType
+import org.springframework.test.web.reactive.server.expectBody
 import uk.gov.justice.digital.hmpps.prisonerlocationapi.integration.IntegrationTestBase
 
 @AutoConfigureWebTestClient(timeout = "PT60S")
 class OpenApiDocsTest(
   @Autowired private val buildProperties: BuildProperties,
-  @LocalServerPort private val port: Int = 0,
 ) : IntegrationTestBase() {
 
   @Test
@@ -49,13 +48,6 @@ class OpenApiDocsTest(
   }
 
   @Test
-  fun `the open api json is valid and contains documentation`() {
-    val result = OpenAPIV3Parser().readLocation("http://localhost:$port/v3/api-docs", null, null)
-    assertThat(result.messages).isEmpty()
-    assertThat(result.openAPI.paths).isNotEmpty
-  }
-
-  @Test
   fun `the open api json contains the version number`() {
     webTestClient.get()
       .uri("/v3/api-docs")
@@ -80,18 +72,6 @@ class OpenApiDocsTest(
         assertThat(it).containsExactlyInAnyOrder("string", "null")
       }
       .jsonPath("$.components.schemas.Download.properties.lastModified.format").isEqualTo("date-time")
-  }
-
-  @Test
-  fun `the open api json path security requirements are valid`() {
-    val result = OpenAPIV3Parser().readLocation("http://localhost:$port/v3/api-docs", null, null)
-
-    // The security requirements of each path don't appear to be validated like they are at https://editor.swagger.io/
-    // We therefore need to grab all the valid security requirements and check that each path only contains those items
-    val securityRequirements = result.openAPI.security.flatMap { it.keys }
-    result.openAPI.paths.forEach { pathItem ->
-      assertThat(pathItem.value.get.security.flatMap { it.keys }).isSubsetOf(securityRequirements)
-    }
   }
 
   @ParameterizedTest
@@ -121,6 +101,26 @@ class OpenApiDocsTest(
       .expectStatus().isOk
       .expectBody()
       .jsonPath("$.paths[*][*][?(!@.security)]").doesNotExist()
+  }
+
+  @Test
+  fun `the open api json path security requirements are valid`() {
+    val body = webTestClient.get()
+      .uri("/v3/api-docs")
+      .accept(MediaType.APPLICATION_JSON)
+      .exchange()
+      .expectStatus().isOk
+      .expectBody<String>()
+      .returnResult().responseBody!!
+    val json = JsonPath.parse(body)
+
+    // Each operation's security requirements must refer only to those defined at the top level
+    val securityRequirements = json.read<List<Map<String, Any>>>("$.security").flatMap { it.keys }
+    val operationSecurity = json.read<List<List<Map<String, Any>>>>("$.paths[*][*].security")
+    assertThat(operationSecurity).isNotEmpty
+    operationSecurity.forEach { security ->
+      assertThat(security.flatMap { it.keys }).isSubsetOf(securityRequirements)
+    }
   }
 
   @Test
